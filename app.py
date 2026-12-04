@@ -1,4 +1,6 @@
 import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -7,11 +9,25 @@ import streamlit as st
 # Base URL of the FastAPI app (override with env var BASE_API or .streamlit/secrets.toml)
 BASE_API = os.environ.get("BASE_API", "https://windzer007.alwaysdata.net").rstrip("/")
 TIMEOUT = 20
+REFRESH_SECONDS = 30  # how often the data pages call the API
+TIMEZONE = "Asia/Kolkata"  # UTC+5:30, any IANA name works
+TIME_FORMAT = "%d %b %Y, %I:%M:%S %p %Z"  # 04 Dec 2026, 10:45:12 AM IST
 
 st.set_page_config(page_title="Keep-Alive Dashboard", page_icon="💤", layout="wide")
 
 
 # ---------------------------------------------------------------- API helpers
+def now_str() -> str:
+    return datetime.now(ZoneInfo(TIMEZONE)).strftime(TIME_FORMAT)
+
+
+def show_request_time(sent_at: str):
+    st.caption(
+        f"🕒 Last request sent: **{sent_at}** · "
+        f"auto-refreshes every {REFRESH_SECONDS} seconds"
+    )
+
+
 def api_get(path: str):
     """GET -> parsed JSON, or None (and an on-screen error) if the API is unreachable."""
     try:
@@ -46,15 +62,15 @@ def short(site: str) -> str:
 
 
 # ---------------------------------------------------------------- pages
-def page_status_counts():
-    st.header("📊 Status checks")
-    st.caption("How many times each website's status has been checked (one check per minute).")
-
+@st.fragment(run_every=REFRESH_SECONDS)
+def status_counts_view():
+    sent_at = now_str()
     counts = api_get("/count_status")
+    live = api_get("/status") or {}
+    show_request_time(sent_at)
+
     if counts is None:
         return
-    live = api_get("/status") or {}
-
     if not counts:
         st.info("No websites yet. Add one from the **Add website** page.")
         return
@@ -76,11 +92,18 @@ def page_status_counts():
     st.dataframe(df, hide_index=True)
 
 
-def page_click_count():
-    st.header("🖱️ Wake-up clicks")
-    st.caption("How many times the wake-up button was clicked for each website.")
+def page_status_counts():
+    st.header("📊 Status checks")
+    st.caption("How many times each website's status has been checked (one check per minute).")
+    status_counts_view()
 
+
+@st.fragment(run_every=REFRESH_SECONDS)
+def click_count_view():
+    sent_at = now_str()
     counts = api_get("/click_count")
+    show_request_time(sent_at)
+
     if counts is None:
         return
     if not counts:
@@ -95,6 +118,12 @@ def page_click_count():
     c2.metric("Total clicks", int(df["Clicks"].sum()))
 
     st.dataframe(df, hide_index=True)
+
+
+def page_click_count():
+    st.header("🖱️ Wake-up clicks")
+    st.caption("How many times the wake-up button was clicked for each website.")
+    click_count_view()
 
 
 def page_add_website():
