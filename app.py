@@ -21,9 +21,16 @@ def now_str() -> str:
     return datetime.now(ZoneInfo(TIMEZONE)).strftime(TIME_FORMAT)
 
 
-def show_request_time(sent_at: str):
+def record_request() -> tuple[str, int]:
+    """Count one refresh in this browser session; return (time sent, total so far)."""
+    st.session_state["request_count"] = st.session_state.get("request_count", 0) + 1
+    return now_str(), st.session_state["request_count"]
+
+
+def show_request_time(sent_at: str, count: int):
     st.caption(
         f"🕒 Last request sent: **{sent_at}** · "
+        f"Requests sent so far: **{count}** · "
         f"auto-refreshes every {REFRESH_SECONDS} seconds"
     )
 
@@ -64,10 +71,10 @@ def short(site: str) -> str:
 # ---------------------------------------------------------------- pages
 @st.fragment(run_every=REFRESH_SECONDS)
 def status_counts_view():
-    sent_at = now_str()
+    sent_at, count = record_request()
     counts = api_get("/count_status")
     live = api_get("/status") or {}
-    show_request_time(sent_at)
+    show_request_time(sent_at, count)
 
     if counts is None:
         return
@@ -100,9 +107,9 @@ def page_status_counts():
 
 @st.fragment(run_every=REFRESH_SECONDS)
 def click_count_view():
-    sent_at = now_str()
+    sent_at, count = record_request()
     counts = api_get("/click_count")
-    show_request_time(sent_at)
+    show_request_time(sent_at, count)
 
     if counts is None:
         return
