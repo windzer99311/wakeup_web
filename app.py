@@ -1,4 +1,6 @@
 import os
+import threading
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -9,7 +11,8 @@ import streamlit as st
 # Base URL of the FastAPI app (override with env var BASE_API or .streamlit/secrets.toml)
 BASE_API = os.environ.get("BASE_API", "https://windzer007.alwaysdata.net").rstrip("/")
 TIMEOUT = 20
-REFRESH_SECONDS = 30  # how often the data pages call the API
+REFRESH_SECONDS = 30  # how often the background pinger and the pages call the API
+PING_PATH = "/status"  # endpoint the background pinger requests
 TIMEZONE = "Asia/Kolkata"  # UTC+5:30, any IANA name works
 TIME_FORMAT = "%d %b %Y, %I:%M:%S %p %Z"  # 04 Dec 2026, 10:45:12 AM IST
 
@@ -21,17 +24,43 @@ def now_str() -> str:
     return datetime.now(ZoneInfo(TIMEZONE)).strftime(TIME_FORMAT)
 
 
-def record_request() -> tuple[str, int]:
-    """Count one refresh in this browser session; return (time sent, total so far)."""
-    st.session_state["request_count"] = st.session_state.get("request_count", 0) + 1
-    return now_str(), st.session_state["request_count"]
+@st.cache_resource
+def start_pinger():
+    """Start ONE background thread per server process (shared by all visitors).
+
+    It keeps pinging every REFRESH_SECONDS even when nobody has the page open,
+    as long as this Streamlit server process stays alive.
+    """
+    stats = {"count": 0, "last_sent": None, "last_status": None, "last_error": None}
+    lock = threading.Lock()
+
+    def loop():
+        while True:
+            try:
+                r = requests.get(f"{BASE_API}{PING_PATH}", timeout=TIMEOUT)
+                status, error = r.status_code, None
+            except Exception as e:
+                status, error = None, f"{type(e).__name__}: {e}"
+            with lock:
+                stats["count"] += 1
+                stats["last_sent"] = now_str()
+                stats["last_status"] = status
+                stats["last_error"] = error
+            time.sleep(REFRESH_SECONDS)
+
+    threading.Thread(target=loop, daemon=True, name="pinger").start()
+    return stats, lock
 
 
-def show_request_time(sent_at: str, count: int):
+def show_request_time():
+    stats, lock = start_pinger()
+    with lock:
+        s = dict(stats)
+    result = f"✅ {s['last_status']}" if s["last_status"] else f"❌ {s['last_error']}"
     st.caption(
-        f"🕒 Last request sent: **{sent_at}** · "
-        f"Requests sent so far: **{count}** · "
-        f"auto-refreshes every {REFRESH_SECONDS} seconds"
+        f"🕒 Last request sent: **{s['last_sent']}** ({result}) · "
+        f"Requests sent so far: **{s['count']}** · "
+        f"pings every {REFRESH_SECONDS} seconds in the background"
     )
 
 
@@ -71,10 +100,9 @@ def short(site: str) -> str:
 # ---------------------------------------------------------------- pages
 @st.fragment(run_every=REFRESH_SECONDS)
 def status_counts_view():
-    sent_at, count = record_request()
     counts = api_get("/count_status")
     live = api_get("/status") or {}
-    show_request_time(sent_at, count)
+    show_request_time()
 
     if counts is None:
         return
@@ -107,9 +135,8 @@ def page_status_counts():
 
 @st.fragment(run_every=REFRESH_SECONDS)
 def click_count_view():
-    sent_at, count = record_request()
     counts = api_get("/click_count")
-    show_request_time(sent_at, count)
+    show_request_time()
 
     if counts is None:
         return
@@ -201,6 +228,8 @@ PAGES = {
     "➕ Add website": page_add_website,
     "🗑️ Delete website": page_delete_website,
 }
+
+start_pinger()  # no-op after the first call; the thread keeps running
 
 st.sidebar.title("💤 Keep-Alive")
 choice = st.sidebar.radio("Page", list(PAGES), label_visibility="collapsed")
